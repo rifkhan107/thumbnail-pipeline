@@ -1,0 +1,36 @@
+# KEDA authenticates to AWS with its own identity (the keda-operator
+# ServiceAccount, linked to an IAM role via EKS Pod Identity).
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: aws-keda-identity
+  namespace: thumbs
+spec:
+  podIdentity:
+    provider: aws
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: thumbnail-worker
+  namespace: thumbs
+spec:
+  scaleTargetRef:
+    name: thumbnail-worker      # the Deployment from k8s/worker.yaml
+  minReplicaCount: 0            # scale to zero when the queue is empty
+  maxReplicaCount: 20
+  pollingInterval: 10           # check the queue every 10s (default 30)
+  cooldownPeriod: 60            # wait 60s of empty queue before going to 0 (default 300)
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 60   # default 300
+  triggers:
+    - type: aws-sqs-queue
+      authenticationRef:
+        name: aws-keda-identity
+      metadata:
+        queueURL: ${QUEUE_URL}
+        awsRegion: ${AWS_REGION}
+        queueLength: "10"       # target messages per pod (visible + in flight)

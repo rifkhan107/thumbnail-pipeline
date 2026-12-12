@@ -4,6 +4,7 @@ import logging
 import os
 import posixpath
 import signal
+import time
 
 import boto3
 from PIL import Image, ImageOps
@@ -13,6 +14,9 @@ log = logging.getLogger("worker")
 
 QUEUE_URL = os.environ["QUEUE_URL"]
 OUTPUT_PREFIX = os.environ.get("OUTPUT_PREFIX", "thumbnails/")
+# Optional extra delay per job, to simulate heavier work (e.g. video
+# transcoding) when load-testing autoscaling. 0 = off.
+SIMULATED_WORK_SECONDS = float(os.environ.get("SIMULATED_WORK_SECONDS", "0"))
 
 sqs = boto3.client("sqs")
 s3 = boto3.client("s3")
@@ -68,6 +72,8 @@ def main():
             try:
                 job = json.loads(msg["Body"])
                 make_thumbnails(job["bucket"], job["key"], job["sizes"])
+                if SIMULATED_WORK_SECONDS:
+                    time.sleep(SIMULATED_WORK_SECONDS)
                 # Delete ONLY after success. On failure the message becomes
                 # visible again after the visibility timeout and is retried.
                 sqs.delete_message(QueueUrl=QUEUE_URL, ReceiptHandle=msg["ReceiptHandle"])

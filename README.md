@@ -6,6 +6,8 @@ An event-driven job pipeline. You upload an image to S3. A Lambda function valid
 
 📖 **Step-by-step walkthrough:** [Build a Serverless-to-Kubernetes Job Pipeline with Lambda, SQS and EKS (Part 1)](https://dev.to/aws-builders/build-a-serverless-to-kubernetes-job-pipeline-with-lambda-sqs-and-eks-part-1-5ehk) on dev.to
 
+📈 **Autoscaling to zero with KEDA:** [Scale EKS Workers to Zero on SQS Queue Depth with KEDA (Part 2)](https://dev.to/aws-builders/scale-eks-workers-to-zero-on-sqs-queue-depth-with-keda-part-2-1hn2) on dev.to
+
 ## What's inside
 
 ```text
@@ -16,8 +18,15 @@ An event-driven job pipeline. You upload an image to S3. A Lambda function valid
 │   ├── worker.py              # SQS consumer that generates 128px and 512px thumbnails
 │   ├── requirements.txt
 │   └── Dockerfile
-├── iam/worker-policy.json     # least-privilege policy for the worker pods
-├── k8s/worker.yaml            # Namespace, ServiceAccount, Deployment
+├── iam/
+│   ├── worker-policy.json     # least-privilege policy for the worker pods
+│   └── keda-policy.json       # KEDA may only read the queue depth (Part 2)
+├── k8s/
+│   ├── worker.yaml            # Namespace, ServiceAccount, Deployment
+│   └── keda-scaledobject.yaml # scale workers 0-20 on SQS depth (Part 2)
+├── scripts/
+│   ├── load_test.py           # create N jobs with server-side S3 copies (Part 2)
+│   └── watch.sh               # record queue depth, pods and nodes to CSV (Part 2)
 └── docs/                      # architecture diagram (.png and editable .drawio)
 ```
 
@@ -71,17 +80,53 @@ aws s3 ls s3://$BUCKET_NAME/thumbnails/ --recursive
 # thumbnails/512/photo.jpg
 ```
 
+## Part 2: Autoscale on queue depth with KEDA
+
+Replace the fixed `replicas: 2` with KEDA, so the workers scale from 0 to 20 pods on SQS backlog and back to 0 when the queue is empty.
+
+```bash
+# 6. KEDA's own identity: read-only access to the queue depth
+envsubst < iam/keda-policy.json > /tmp/keda-policy.json
+export KEDA_POLICY_ARN=$(aws iam create-policy --policy-name thumbnail-keda \
+  --policy-document file:///tmp/keda-policy.json --query Policy.Arn --output text)
+eksctl create podidentityassociation --cluster $CLUSTER --region $AWS_REGION \
+  --namespace keda --service-account-name keda-operator \
+  --role-name thumbnail-keda-role --permission-policy-arns $KEDA_POLICY_ARN
+
+# 7. Install KEDA
+helm repo add kedacore https://kedacore.github.io/charts && helm repo update
+helm install keda kedacore/keda --version 2.21.1 --namespace keda --create-namespace --wait
+
+# 8. Hand the replica count to KEDA
+envsubst < k8s/keda-scaledobject.yaml | kubectl apply -f -
+kubectl get scaledobject -n thumbs
+```
+
+### Load test
+
+```bash
+# Optional: make each job take ~2s longer, to mimic heavier work
+kubectl set env deploy/thumbnail-worker -n thumbs SIMULATED_WORK_SECONDS=2
+
+./scripts/watch.sh > scaling.csv &            # record queue, pods and nodes
+python3 scripts/load_test.py $BUCKET_NAME seed.jpg 1000
+```
+
+In my run, 1,000 jobs scaled the workers 0 → 20 pods in about 90 seconds, drained the queue in under 4 minutes, and scaled back to 0 a minute later.
+
 ## Cleanup
 
 The EKS cluster costs money every hour it runs (control plane, nodes and the Auto Mode management fee), so delete everything when you're done:
 
 ```bash
 kubectl delete namespace thumbs
+helm uninstall keda -n keda          # if you did Part 2
 eksctl delete cluster --name $CLUSTER --region $AWS_REGION
 aws s3 rm s3://$BUCKET_NAME --recursive
 sam delete --stack-name $STACK --region $AWS_REGION --no-prompts
 aws ecr delete-repository --repository-name thumbnail-worker --region $AWS_REGION --force
 aws iam delete-policy --policy-arn $POLICY_ARN
+aws iam delete-policy --policy-arn $KEDA_POLICY_ARN   # if you did Part 2
 ```
 
 ## Design notes
@@ -91,7 +136,4 @@ aws iam delete-policy --policy-arn $POLICY_ARN
 - **Separate prefixes:** the trigger fires only on `incoming/` and the workers write to `thumbnails/`, so writing a thumbnail never triggers another job.
 - **Graceful shutdown:** on `SIGTERM` the worker finishes its current batch before exiting.
 - **No ingress:** the workers pull from SQS, so they need no Service, load balancer or open ports.
-
-## Coming in Part 2
-
-Autoscaling the workers on queue depth with KEDA, all the way down to zero pods.
+- **Scale on backlog, not CPU:** KEDA targets 10 messages (visible + in flight) per pod, up to 20 pods, and scales to 0 after 60 seconds of an empty queue.
