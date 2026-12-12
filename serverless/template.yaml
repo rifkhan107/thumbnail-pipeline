@@ -1,0 +1,60 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Thumbnail pipeline - S3 uploads, Lambda producer, SQS job queue with DLQ
+
+Resources:
+  UploadsBucket:
+    Type: AWS::S3::Bucket
+
+  JobsDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600 # 14 days
+
+  JobsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 60
+      ReceiveMessageWaitTimeSeconds: 20
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt JobsDLQ.Arn
+        maxReceiveCount: 3
+
+  ProducerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/producer/
+      Handler: app.handler
+      Runtime: python3.12
+      Timeout: 10
+      MemorySize: 128
+      Environment:
+        Variables:
+          QUEUE_URL: !Ref JobsQueue
+          MAX_BYTES: '10485760' # 10 MB
+      Policies:
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt JobsQueue.QueueName
+      Events:
+        Upload:
+          Type: S3
+          Properties:
+            Bucket: !Ref UploadsBucket
+            Events: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: incoming/
+
+Outputs:
+  BucketName:
+    Value: !Ref UploadsBucket
+  QueueUrl:
+    Value: !Ref JobsQueue
+  QueueArn:
+    Value: !GetAtt JobsQueue.Arn
+  DLQUrl:
+    Value: !Ref JobsDLQ
+  DLQArn:
+    Value: !GetAtt JobsDLQ.Arn
