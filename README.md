@@ -4,7 +4,7 @@ An event-driven job pipeline. You upload an image to S3. A Lambda function valid
 
 ![Architecture](docs/architecture.png)
 
-📖 **Step-by-step walkthrough:** [Build a Serverless-to-Kubernetes Job Pipeline with Lambda, SQS and EKS (Part 1)](https://dev.to/) on dev.to
+📖 **Step-by-step walkthrough:** [Build a Serverless-to-Kubernetes Job Pipeline with Lambda, SQS and EKS (Part 1)](https://dev.to/aws-builders/build-a-serverless-to-kubernetes-job-pipeline-with-lambda-sqs-and-eks-part-1-5ehk) on dev.to
 
 ## What's inside
 
